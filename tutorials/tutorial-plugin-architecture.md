@@ -7,18 +7,18 @@ This tutorial is for a Rust developer who is new to Runvil and is about to own i
 Read all of it as a snapshot. The Plugin system is being built a piece at a time, and what is here is what exists now, not the final design. Three of the four shipped Plugins are libraries that cross one small C contract. The fourth is compiled into the Host and written against a Rust API, because it needs things the contract has no form for yet. Wherever something is missing, the text says whether it is planned, left out on purpose, or undecided.
 
 - Engine, Harness, and loader: `runvil-harness` at `f75aadb2`
-- C contract and SDK: `runvil-plugin-api` at `42c109fd`, contract version 0.7
+- C contract and SDK: `runvil-plugin-api` at `f2d42cc4`, contract version 0.8
 - `std` Plugin: `runvil-plugin-std` at `0eda071`
 - bashkit Plugin: `runvil-plugin-bashkit` at `5afe8ff`
 - web Plugin: `runvil-plugin-web` at `afc7f54`
 - Workshop: `runvil-workshop` at `68c72495`
 - What is planned and what is undecided: the pages `tools-and-packs.md`, `harness-and-host.md`, and `files-and-the-vfs.md` under `decisions` in `runvil-harness`
 
-Everything below was read in the code at those commits, except the render verb, which came with contract 0.7 on 2026-11-26 and was read in `runvil-plugin-api` at `42c109fd` and in `runvil-harness` at `af336702`. The code of each library Plugin was read at the commit above, which builds for contract 0.6. The versions that build for 0.7 are `std` at `1da424b`, bashkit at `488e845`, and web at `2bde099`, and Workshop at `15e879c4` pins those. Nothing was built or run for this tutorial. Where a decision page or a doc comment says something else, the code wins, and section 13 lists the differences that are likely to trip you up.
+Everything below was read in the code at those commits, except the render verb, which came with contract 0.7 on 2026-11-26 and was read in `runvil-plugin-api` at `42c109fd` and in `runvil-harness` at `af336702`, and the call's origin and model, which came with contract 0.8 on 2026-12-02 and were read in `runvil-plugin-api` at `f2d42cc4` and in `runvil-harness` at `faf6d613`. The code of each library Plugin was read at the commit above, which builds for contract 0.6. The versions that build for 0.8 are `std` at `c365376`, bashkit at `67cc930`, and web at `a24f340`, and Workshop at `0381a776` pins those. Nothing was built or run for this tutorial. Where a decision page or a doc comment says something else, the code wins, and section 13 lists the differences that are likely to trip you up.
 
 ## In one paragraph
 
-A Runvil Plugin is an entry point that installs Packs, and a Pack is a named set of tools. A prompt asks for a Pack by listing it under `uses:`, and a section's Lua offers the Pack's tools to its model. When a model or a script calls one of those tools, the Engine does not run it. The Engine emits the call as an effect, and the Harness finds the Pack and runs the call. The Plugin API is the line between the Harness and the Pack: how a Plugin names itself, how it lists its Packs and tools, how a call runs and waits, how a tool reaches the files of its run, and how a Plugin gets what the Host offers it. Today that line exists twice. Three Plugins ship as dynamic libraries, `std`, `bashkit`, and `web`, and they cross a small C contract, version 0.7, through a safe Rust SDK. One Plugin, `mcp`, is compiled into the Host as Rust and uses a second API made of the Harness's own Rust types, because the contract has no form for three things: the caller of a call, the `describes_tools` flag, and a configuration at install. The direction of the project is one API, the contract, for both kinds, so that an improvement to one is an improvement to all. This tutorial describes both APIs as they are and lists every difference between them.
+A Runvil Plugin is an entry point that installs Packs, and a Pack is a named set of tools. A prompt asks for a Pack by listing it under `uses:`, and a section's Lua offers the Pack's tools to its model. When a model or a script calls one of those tools, the Engine does not run it. The Engine emits the call as an effect, and the Harness finds the Pack and runs the call. The Plugin API is the line between the Harness and the Pack: how a Plugin names itself, how it lists its Packs and tools, how a call runs and waits, how a tool reaches the files of its run, and how a Plugin gets what the Host offers it. Today that line exists twice. Three Plugins ship as dynamic libraries, `std`, `bashkit`, and `web`, and they cross a small C contract, version 0.8, through a safe Rust SDK. One Plugin, `mcp`, is compiled into the Host as Rust and uses a second API made of the Harness's own Rust types, because the contract has no form for two things: the `describes_tools` flag and a configuration at install. The direction of the project is one API, the contract, for both kinds, so that an improvement to one is an improvement to all. This tutorial describes both APIs as they are and lists every difference between them.
 
 ## In five paragraphs
 
@@ -26,11 +26,11 @@ Start with the three nouns. A tool is one operation the Harness performs for a r
 
 A Plugin has a short life cycle with four levels. The Host loads the Plugin once, and during the load the Plugin names itself and inserts its Packs. For each run that holds one of those Packs, the Host asks the Plugin for an instance of the Pack, and the instance lists its tools, which stay fixed for that run. Each tool call on that instance then runs as a series of short steps: a step either ends the call with a result or parks it, and a parked call gets its next step when the Plugin wakes it or when the Host has the answer to its file request. When the run ends, the Host frees the instance, and when the last holder of the Plugin lets go, the Host unloads it. What every run shares, such as an HTTP client, lives in the Plugin instance. What one run needs lives in the Pack instance. What one call needs lives in the call's own state. In the C contract those four levels are seven verbs sent to one function. The seventh, a render, sits between the instance and the calls: before a section's model reads its tools, the Host lets each Pack that supplied one reshape what that model is shown.
 
-Through the contract, a tool can do a definite set of things today. It receives its own name and the call's arguments as JSON text. It returns text that it marks as trusted or untrusted, or it fails with one of four kinds of failure and a message the model reads. It reads and changes the files of its run through nine file functions, and each one goes through the Host, so the run's file policy applies and the run's record holds the operation. It is lent the Host's resources, a JSON text of named values such as the address of the Gateway's web search, which is how a Host hands a library Plugin what it needs. And it can wait: a call that waits on a network reply or a timer is parked, and a thread of the Plugin wakes it when the wait is over. And a Pack can change how a model sees its tools: it may give a tool another wire name and description for a model, leave a tool out, or show a model a tool under a name of its own that a script cannot call. A tool cannot learn who called it, a Plugin is handed no configuration when it loads, and no Rust object of the Host's reaches it, so a Plugin that needs an async runtime brings its own. A Plugin also shares the Host's process, which brings rules of its own: no panic may cross the boundary, and every thread the Plugin started must stop before the unload returns.
+Through the contract, a tool can do a definite set of things today. It receives its own name and the call's arguments as JSON text, whether a model or a script called it, the section and entry that made the call, and, when a model round requested the call, that round's model as JSON text. It returns text that it marks as trusted or untrusted, or it fails with one of four kinds of failure and a message the model reads. It reads and changes the files of its run through nine file functions, and each one goes through the Host, so the run's file policy applies and the run's record holds the operation. It is lent the Host's resources, a JSON text of named values such as the address of the Gateway's web search, which is how a Host hands a library Plugin what it needs. And it can wait: a call that waits on a network reply or a timer is parked, and a thread of the Plugin wakes it when the wait is over. And a Pack can change how a model sees its tools: it may give a tool another wire name and description for a model, leave a tool out, or show a model a tool under a name of its own that a script cannot call. A Plugin is handed no configuration when it loads, and no Rust object of the Host's reaches it, so a Plugin that needs an async runtime brings its own. A Plugin also shares the Host's process, which brings rules of its own: no panic may cross the boundary, and every thread the Plugin started must stop before the unload returns.
 
-There are two ways to write a Plugin today, and that is the main thing to understand before you change anything. The first is the contract. A Plugin written against `runvil-plugin-sdk` implements two traits, `Plugin` and `Pack`, and the SDK turns them into the C entry point. `std`, `bashkit`, and `web` are built this way, each in a repository of its own, and ship as dynamic libraries. The second is older. A Plugin crate inside `runvil-harness` exports a Rust function named `install`, which receives the Host's `PackRegistry` and whatever else it needs as plain arguments, and it implements a different `Pack` trait from the crate `runvil-plugin`. `mcp` is the one Plugin built this way, and it is compiled into Workshop. The second way can do more: a configuration, a Pack inserted as unavailable with a reason, a Lua prelude, readiness, four more tool flags, the call's origin, and six more file operations. Every one of those is an internal API that a contract Plugin cannot reach. If people keep writing against it, there are two ways to do everything, and work on one never reaches the other.
+There are two ways to write a Plugin today, and that is the main thing to understand before you change anything. The first is the contract. A Plugin written against `runvil-plugin-sdk` implements two traits, `Plugin` and `Pack`, and the SDK turns them into the C entry point. `std`, `bashkit`, and `web` are built this way, each in a repository of its own, and ship as dynamic libraries. The second is older. A Plugin crate inside `runvil-harness` exports a Rust function named `install`, which receives the Host's `PackRegistry` and whatever else it needs as plain arguments, and it implements a different `Pack` trait from the crate `runvil-plugin`. `mcp` is the one Plugin built this way, and it is compiled into Workshop. The second way can do more: a configuration, a Pack inserted as unavailable with a reason, a Lua prelude, readiness, four more tool flags, and six more file operations. Every one of those is an internal API that a contract Plugin cannot reach. If people keep writing against it, there are two ways to do everything, and work on one never reaches the other.
 
-So the first job is the inventory in section 9: every ability the Rust path has that the contract lacks, and whether a shipped Pack uses it. Three of them stand between `mcp` and the contract: a configuration for its list of servers, the caller of a call, and the `describes_tools` flag. A fourth, `Pack::render`, through which its servers' tools are meant to reach a model, joined the contract in 0.7. The rest have no shipped user and can wait. Every piece the contract has is in use by a shipped Plugin: the file functions by `std` and the shell, the waker by the shell and by `web`, and resources by `web`. The contract grows only when a Plugin that exists needs something, and while its major version is 0, every version is its own contract: a Plugin built for 0.7 loads only in a Host that speaks exactly 0.7. Expect it to change under you, and expect to be the one changing it.
+So the first job is the inventory in section 9: every ability the Rust path has that the contract lacks, and whether a shipped Pack uses it. Two of them stand between `mcp` and the contract: a configuration for its list of servers and the `describes_tools` flag. Two more, `Pack::render`, through which its servers' tools are meant to reach a model, and the caller of a call, joined the contract in 0.7 and 0.8. The rest have no shipped user and can wait. Every piece the contract has is in use by a shipped Plugin: the file functions by `std` and the shell, the waker by the shell and by `web`, and resources by `web`. The contract grows only when a Plugin that exists needs something, and while its major version is 0, every version is its own contract: a Plugin built for 0.8 loads only in a Host that speaks exactly 0.8. Expect it to change under you, and expect to be the one changing it.
 
 ## Section by section
 
@@ -74,7 +74,7 @@ flowchart LR
   Engine -->|"ToolCall effect"| Harness[Harness]
   Harness -->|"finds the Pack"| Registry[PackRegistry]
   RustPlugin[mcp] -->|"install, Rust types"| Registry
-  LibPlugins[Library Plugins] -->|"std, bashkit, web: C contract 0.7"| Loader[plugin-loader]
+  LibPlugins[Library Plugins] -->|"std, bashkit, web: C contract 0.8"| Loader[plugin-loader]
   Host[Host] -->|"HostResources"| Loader
   Loader -->|"one factory per Pack"| Registry
 ```
@@ -159,12 +159,12 @@ The Plugin talks back to the Host only through functions that come with a verb, 
 | `RV_PACK_RENDER` | `refuse`, `add_tool` | A reason; an `RvToolInfo`, as in `RV_PACK_NEW` |
 | `RV_TOOL_CALL` | `finish`, the nine file functions, and `wake` | An `RvToolResult` with a kind and a text; a path, and the bytes of a write; the `ctx` of the call's waker |
 
-That table is the whole surface. If something is not in it, a contract Plugin cannot ask the Host for it. The nine file functions are `file_stat`, `file_list`, and `file_read`, which read, and `file_write`, `file_append`, `file_mkdir`, `file_remove`, `file_rename`, and `file_copy`, which change files. What the Host hands a step without being asked sits in the same `RvToolCallArgs`: the tool's name, the arguments, the answer to the last step's file request, the Host's resources, and the call's waker.
+That table is the whole surface. If something is not in it, a contract Plugin cannot ask the Host for it. The nine file functions are `file_stat`, `file_list`, and `file_read`, which read, and `file_write`, `file_append`, `file_mkdir`, `file_remove`, `file_rename`, and `file_copy`, which change files. What the Host hands a step without being asked sits in the same `RvToolCallArgs`: whether a model or a script called (`caller`), the tool's name, the arguments, the answer to the last step's file request, the Host's resources, the call's waker, the `section` and `entry` that made the call, and, when a model round requested the call, that round's `model` as JSON text.
 
 The rules that go with the surface are few, and the loader enforces each of them.
 
 - **Strings are a pointer and a length**, in UTF-8, with no NUL at the end. Each has a limit in bytes, and a longer string is a misuse. The bytes of a write have a limit too.
-- **What one side passes is valid only until the function returns.** The receiver copies what it keeps. A tool's name, its arguments, and the Host's resources are valid for one step, and so is the answer to a file request. The one thing that lasts is what the `ctx` of a waker points at, which the Host keeps until the Plugin is unloaded.
+- **What one side passes is valid only until the function returns.** The receiver copies what it keeps. A tool's name, its arguments, the Host's resources, and the call's `section`, `entry`, and `model` are valid for one step, and so is the answer to a file request. The one thing that lasts is what the `ctx` of a waker points at, which the Host keeps until the Plugin is unloaded.
 - **A function answers only while its own call runs, on that call's thread, with that call's `ctx`.** Any other use returns `RV_ERR_MISUSE`. A misuse on the call's own thread fails that call, whatever status the Plugin returns. A `ctx` saved from an earlier step is stale. `wake` is the one exception: the Plugin may call it on any thread, any number of times, from the call's first step until the unload returns.
 - **Only the load has a fixed thread.** Every other verb may come on any thread, the steps of one call may come on different threads, and several calls may run at once. The Host promises three things: no two steps of one call run together, a delete comes after every call of its instance has ended, and an unload comes after every instance is deleted.
 - **Every path frees exactly once.** A load the Host rejects gets no unload, and an `RV_PACK_NEW` the Host rejects gets no delete, so the Plugin frees what it made before it returns a failure. A call's state is freed by the step that ends the call, or by `RV_TOOL_CANCEL`, never both.
@@ -190,7 +190,7 @@ The rules that go with the surface are few, and the loader enforces each of them
 | `RV_MAX_RESULT` | 16,777,216 | The text of a tool call's result |
 | `RV_MAX_WRITE` | 16,777,216 | The bytes of one write or one append |
 
-Versions are strict. The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, which is 0.7 now, and the crate `runvil-plugin-sys` has the same version number. While the major version is 0, each version is a contract of its own: a Plugin checks the Host's version first in `RV_PLUGIN_LOAD` and answers any other version with `RV_ERR_UNSUPPORTED`. From 1.0, a minor version may only add. The crate also sets `links = "runvil_plugin"` in its manifest, so Cargo refuses to put two versions of the contract into one build.
+Versions are strict. The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, which is 0.8 now, and the crate `runvil-plugin-sys` has the same version number. While the major version is 0, each version is a contract of its own: a Plugin checks the Host's version first in `RV_PLUGIN_LOAD` and answers any other version with `RV_ERR_UNSUPPORTED`. From 1.0, a minor version may only add. The crate also sets `links = "runvil_plugin"` in its manifest, so Cargo refuses to put two versions of the contract into one build.
 
 Three decisions explain the shape, and the records give each a reason.
 
@@ -264,7 +264,7 @@ Each piece maps onto the contract.
 | `Pack::tools()` | The instance's tools, read once, fixed for the run | `add_tool` |
 | `Pack::call(call)` | Returns a future the SDK polls once per step | `RV_TOOL_CALL`, `finish` |
 | `ToolInfo::new(name, description, parameters)`, `.wire_name(name)`, and `.changes_files()` | A tool as data | `RvToolInfo` |
-| `ToolCall` | What a call is lent: `tool()`, `arguments()`, `resources()`, and the ten file methods | `RvToolCallArgs` |
+| `ToolCall` | What a call is lent: `tool()`, `arguments()`, `caller()`, `section()`, `entry()`, `model()`, `resources()`, and the ten file methods | `RvToolCallArgs` |
 | `ToolOutput::trusted(text)`, `ToolOutput::untrusted(text)` | A successful result | Result kinds 1 and 0 |
 | `ToolError::new(kind, message)` | A failed result. The kinds are `InvalidArguments`, `Backend`, `Transport`, `Other` | Result kinds 2 to 5 |
 | `next_step()` | A future that ends the current step and asks for the next one right away | A wake, then a step that returns `RV_PENDING` |
@@ -274,14 +274,14 @@ The SDK keeps the contract's rules so you do not have to.
 
 - It checks the Host's version before it reads anything else.
 - It checks `NAME`, `VERSION`, and `PACKS` when the Plugin is compiled. A name the Harness would reject fails the build of `entry::<P>`, with a message that names the rule.
-- It copies the tool's name, the arguments, and the Host's resources on a call's first step, so they outlive the step, and it copies the answer to a file request before it polls your future.
+- It copies the tool's name, the arguments, the Host's resources, and the call's section, entry, and model on a call's first step, so they outlive the step, and it copies the answer to a file request before it polls your future.
 - It polls your future with an ordinary Rust `Waker` over the Host's waker for the call. A future that waits on a timer, a channel, or a task of a runtime you own parks its call and is woken like any other future.
 - It turns a panic into something the Host can handle. A panic in `load` becomes a refusal that reads `the Plugin panicked while loading: ...`. A panic in `new_pack` or `tools` becomes a refusal that reads `the Pack panicked while it was made: ...`. A panic in a call ends that call as a failure that reads `the tool panicked: ...`, and the Pack instance lives on. This works only with Cargo's default `panic = "unwind"`.
 
 Four things it does not do, and each one catches people.
 
 - **It does not check a `ToolInfo`.** A bad tool name, wire name, or schema is found by the Host during `RV_PACK_NEW`, as a misuse, and the run then goes without the whole Pack. The SDK's fake Host makes the same checks, so a test finds it first (section 11).
-- **It has no JSON library.** Arguments, schemas, and the Host's resources cross as text. Your Pack parses `call.arguments()` and `call.resources()` with a library of its own, as `std` and `web` do with `serde_json`.
+- **It has no JSON library.** Arguments, schemas, the Host's resources, and the call's model cross as text. Your Pack parses `call.arguments()`, `call.resources()`, and `call.model()` with a library of its own, as `std` and `web` do with `serde_json`.
 - **The runtime is yours to bring.** The SDK polls your future and hands it a waker, and that is all. Work that needs a tokio runtime, such as an HTTP request, needs a runtime the Plugin owns, and the Host's thread that polls the call is outside that runtime. A future that returns `Pending` without arranging a wake, and without a file request, parks for good. Section 5 covers what that means, and section 10 shows how `web` does it.
 - **`new_pack` and `tools` must be instant.** They run while the Host prepares a run, so they do not block and do no I/O. `Pack::call` has a catch of its own: the function returns before its future is first polled, so it can build the future of a file method and cannot have its answer. Await file methods inside the returned future.
 
@@ -312,9 +312,9 @@ sequenceDiagram
   H-->>E: answer
 ```
 
-1. **The Engine emits an effect.** A model's reply asks for a tool, or a script calls `tools.call`. The Engine emits a `ToolCall` effect with the tool id and the arguments, and it waits.
+1. **The Engine emits an effect.** A model's reply asks for a tool, or a script calls `tools.call`. The Engine emits a `ToolCall` effect with the tool id, the arguments, the call's origin, and the round's model when a model round requested the call, and it waits.
 2. **The Harness finds the Pack.** The run's snapshot looks up the Pack by the first segment of the tool id and calls the Rust `Pack::call` on the instance. At most 10 tool calls of one run are in flight at a time, which is the default of `RunSetup::max_tool_calls_in_flight`. The rest wait, unstarted.
-3. **The loader turns the call into steps.** For a contract Pack, the instance is the loader's own type, and its `call` returns a future. When the call starts, the loader reads the Host's resources once, and every step of the call is lent that same text. Each poll of the future sends one `RV_TOOL_CALL` at most, as a plain function call on the polling thread. Nothing is sent before the first poll, and nothing while a file request waits for its answer.
+3. **The loader turns the call into steps.** For a contract Pack, the instance is the loader's own type, and its `call` returns a future. When the call starts, the loader reads the Host's resources once and formats the round's model as JSON text when a model round requested the call, and every step of the call is lent those same texts and the call's caller, section, and entry. Each poll of the future sends one `RV_TOOL_CALL` at most, as a plain function call on the polling thread. Nothing is sent before the first poll, and nothing while a file request waits for its answer.
 4. **The SDK polls your future once.** In the first step the SDK calls your `Pack::call` and polls the future it returns. In each later step it polls again. `Pending` becomes `RV_PENDING`. `Ready` becomes a call to `finish` and `RV_OK`.
 5. **The loader judges the step.** A misuse fails the call. `RV_PENDING` with no result parks the call. `RV_OK` with a result is the result. `RV_OK` with no result fails the call, and so does any other status.
 6. **The answer goes back.** The loader turns the result kind into a trusted `ToolOutput`, an untrusted one, or an error. The Engine wraps untrusted text in an envelope before a model reads it, so mark as untrusted any output that holds data an attacker can influence, such as a web page or the contents of a file. The loader takes your word for it.
@@ -371,9 +371,9 @@ The rules are short.
 - **A tool that changes files says so.** A tool that awaits `write`, `append`, `mkdir`, `remove`, `rename`, or `copy` sets `ToolInfo::changes_files()`. Of the calls that one reply of a model asks for, the Host then runs each call of that tool by itself, so two changes of one reply happen in the order the reply lists them.
 - **A dropped call leaves what it did.** When the Host abandons a call, an operation the Host had taken either happened in full or did not happen.
 
-Contract 0.7 has nine file functions, and the Host's own list of file operations, `VfsOp`, has fifteen. The six without a function are ones a tool builds from the nine, or does without.
+Contract 0.8 has nine file functions, and the Host's own list of file operations, `VfsOp`, has fifteen. The six without a function are ones a tool builds from the nine, or does without.
 
-| Operation in the Host's `VfsOp` | Contract 0.7 |
+| Operation in the Host's `VfsOp` | Contract 0.8 |
 |---|---|
 | `Stat`, `List`, `ReadRange` | `file_stat`, `file_list`, `file_read` |
 | `Write`, `Append` | `file_write`, `file_append` |
@@ -423,7 +423,7 @@ What happens during and after a load:
 
 - **The Plugin describes itself and inserts its Packs.** The loader checks every name, version, and description, and a broken rule is a misuse that fails the load. A load that never calls `describe_plugin` fails too.
 - **Each Pack becomes a factory in the registry.** When a run needs the Pack, the factory sends `RV_PACK_NEW`, collects the tools the Plugin adds, and wraps the result in an instance that implements the Harness's Rust `Pack` trait. That wrapper is how the rest of the Harness treats every Pack alike.
-- **The instance is a thin wrapper, and that is where the gaps come from.** Its catalog is the tool list fixed at `RV_PACK_NEW`. Its `ready` is the trait's default. Its `render` sends `RV_PACK_RENDER` with the tools the section offered and the model's facts as JSON text, reads the tools the Plugin lists, and treats `RV_ERR_UNSUPPORTED` as a pass-through of the offered tools. A refusal or a misuse fails the render, and the round that asked for it ends as canceled. Its Pack info never has a prelude. Each tool it lists has every flag off except `changes_files`, which follows the flag the Plugin set. Its `call` passes the tool's name, the arguments, and the call's files to the steps, and drops the call's origin. Section 9 turns this into a table.
+- **The instance is a thin wrapper, and that is where the gaps come from.** Its catalog is the tool list fixed at `RV_PACK_NEW`. Its `ready` is the trait's default. Its `render` sends `RV_PACK_RENDER` with the tools the section offered and the model's facts as JSON text, reads the tools the Plugin lists, and treats `RV_ERR_UNSUPPORTED` as a pass-through of the offered tools. A refusal or a misuse fails the render, and the round that asked for it ends as canceled. Its Pack info never has a prelude. Each tool it lists has every flag off except `changes_files`, which follows the flag the Plugin set. Its `call` passes the tool's name, the arguments, the call's caller, section, entry, and model, and the call's files to the steps. Section 9 turns this into a table.
 - **A loaded Plugin is reference counted.** The `PluginReport`, each factory in the registry, and each run's instance hold it. When the last holder drops it, the loader sends `RV_PLUGIN_UNLOAD` and then closes the library. A Host has no unload call to make.
 - **A refusal has two sizes.** A Plugin that refuses its load fails as a whole, none of its Packs go into the registry, and a prompt that declares one is told the Pack is not installed. A Plugin that refuses in `RV_PACK_NEW` makes that Pack unavailable to that one run, with the Plugin's own reason, and the next run asks again.
 
@@ -510,12 +510,12 @@ pub fn install(packs: &mut PackRegistry, servers: Value, runtime: Handle) -> Res
 | `PackInfo` | The Pack's name, a description, and an optional Lua prelude that the Engine runs in every section of a prompt that declares the Pack |
 | `PackFactory` | `new_pack(&self, id: &PackId)` makes one run's instance. A plain closure is a factory |
 | `Pack` | Four methods: `tools()`, `ready()`, `call(cx, args)`, and `render(cx, offered)` |
-| `ToolContext` | What one call is lent: `tool()`, the tool id; `files()`, through which the call asks for file operations; `origin()`, who made the call |
+| `ToolContext` | What one call is lent: `tool()`, the tool id; `files()`, through which the call asks for file operations; `origin()`, who made the call; `model()`, the model of the round that requested the call when a model called |
 | `ToolInfo` | The Engine's own catalog type, with a wire name and five flags: `structured_output`, `survives_stop`, `describes_tools`, `model_only_call`, `changes_files` |
 | `ToolFiles` | `request(op)` asks for one operation of `VfsOp`, any of the fifteen in section 6, and resolves with its outcome |
 | `Error` | The universal error type of the Engine and the Harness, with codes, causes, and facts |
 
-**Why `mcp` is compiled into the Host.** What keeps it on this path is what the contract has no form for. It marks its output by the caller of the call, trusted for a script and untrusted for a model. It sets the `describes_tools` flag on the tool that lists its servers' tools. It takes a configuration, its list of servers, when it is installed. Its servers' tools are meant to join a section's Dynamic Set through `Pack::render`, which the contract can now carry as `RV_PACK_RENDER`, but `mcp` has not moved onto it. A Plugin that is compiled in also shares the Host's Rust types, which is why the Host can hand it the runtime handle as a plain argument. A library links a copy of tokio of its own, so the Host's handle is of no use to it.
+**Why `mcp` is compiled into the Host.** What keeps it on this path is what the contract has no form for. It sets the `describes_tools` flag on the tool that lists its servers' tools, and it takes a configuration, its list of servers, when it is installed. It also marks its output by the caller of the call, trusted for a script and untrusted for a model, which contract 0.8 can now carry, and its servers' tools are meant to join a section's Dynamic Set through `Pack::render`, which the contract carries since 0.7, but `mcp` has not moved onto the contract yet. A Plugin that is compiled in also shares the Host's Rust types, which is why the Host can hand it the runtime handle as a plain argument. A library links a copy of tokio of its own, so the Host's handle is of no use to it.
 
 Several rules are the same on both paths, because the contract was designed to match: one Pack instance per run, a `new_pack` that returns at once, a `call` that must not block, file operations that the Harness performs and records, output marked trusted or untrusted, and cleanup in `Drop`.
 
@@ -529,7 +529,7 @@ This is the list to work from. Each row is something a Rust `install` Pack can d
 
 **At load**
 
-| Ability | Rust `install` path | Contract 0.7 | Shipped use on the Rust path |
+| Ability | Rust `install` path | Contract 0.8 | Shipped use on the Rust path |
 |---|---|---|---|
 | Configuration | A plain argument of `install` | None. `Plugin::load()` takes no arguments | `mcp` takes its list of servers |
 | What the Host hands a Plugin | Plain arguments of `install`, Rust objects among them | Resources: JSON values under names, lent to each tool call as text. Nothing reaches the load | `mcp` takes the Host's tokio runtime handle |
@@ -538,7 +538,7 @@ This is the list to work from. Each row is something a Rust `install` Pack can d
 
 **Per Pack and per run**
 
-| Ability | Rust `install` path | Contract 0.7 | Shipped use on the Rust path |
+| Ability | Rust `install` path | Contract 0.8 | Shipped use on the Rust path |
 |---|---|---|---|
 | Lua prelude | `PackInfo::prelude(text)` | None. A Pack has a name and a description | None |
 | Readiness | `Pack::ready()`, awaited before the run reads the tools. It can fail with a reason | None. `RV_PACK_NEW` returns at once, with no I/O | None. `mcp` uses the default |
@@ -546,7 +546,7 @@ This is the list to work from. Each row is something a Rust `install` Pack can d
 
 **Tools**
 
-| Ability | Rust `install` path | Contract 0.7 | Shipped use on the Rust path |
+| Ability | Rust `install` path | Contract 0.8 | Shipped use on the Rust path |
 |---|---|---|---|
 | `describes_tools` flag | `ToolInfo::describes_tools(true)` | None. A tool has a name, a wire name, a description, parameters, and the `changes_files` flag | `mcp`, on `mcp/get_dynamic_tools` |
 | `structured_output`, `survives_stop`, `model_only_call` flags | A field of `ToolInfo` for each | None | None |
@@ -555,14 +555,14 @@ This is the list to work from. Each row is something a Rust `install` Pack can d
 
 **Tool calls**
 
-| Ability | Rust `install` path | Contract 0.7 | Shipped use on the Rust path |
+| Ability | Rust `install` path | Contract 0.8 | Shipped use on the Rust path |
 |---|---|---|---|
-| Who made the call | `ToolContext::origin()`: the section, and whether a script or a model called | None | `mcp` marks its output trusted for a script and untrusted for a model |
+| Who made the call, and which model asked for it | `ToolContext::origin()` and `ToolContext::model()` | `RvToolCallArgs`: `caller`, `section`, `entry`, and `model` as JSON text | `mcp` marks its output trusted for a script and untrusted for a model |
 | Error detail | `Error` with a code, a cause, and facts | One of four kinds and a text | `mcp` attaches causes |
 
 **Files**
 
-| Ability | Rust `install` path | Contract 0.7 | Shipped use on the Rust path |
+| Ability | Rust `install` path | Contract 0.8 | Shipped use on the Rust path |
 |---|---|---|---|
 | Text by lines, with or without line numbers | `VfsOp::Read`, `VfsOp::ReadNumbered` | None. Bytes only | None |
 | Replacing text in one operation | `VfsOp::StrReplace` | None. A read and then a write | None |
@@ -578,14 +578,13 @@ The inventory runs the other way too. The contract has things the Rust path lack
 So here is what stands between `mcp` and the contract. These are the Rust-only abilities it uses:
 
 1. A configuration at install, for the list of MCP servers.
-2. The caller of a call, to mark its output.
-3. The `describes_tools` flag.
+2. The `describes_tools` flag.
 
-`Pack::render`, so that its servers' tools can join a section's Dynamic Set, used to be a fourth. The contract carries it since 0.7, and one question is left for the move: `mcp` shows a model a tool for each of its servers' tools, with that server's own schema, and the contract wants those as model-facing tools under names of their own. Decide whether the tool that lists the servers' tools can stay a catalog tool while the tools it lists are model-facing.
+`Pack::render`, so that its servers' tools can join a section's Dynamic Set, and the caller of a call, to mark its output, used to be on this list too. The contract carries `RV_PACK_RENDER` since 0.7 and the call's origin and model since 0.8, and one question is left for the move: `mcp` shows a model a tool for each of its servers' tools, with that server's own schema, and the contract wants those as model-facing tools under names of their own. Decide whether the tool that lists the servers' tools can stay a catalog tool while the tools it lists are model-facing.
 
 The decision pages count three more things among what the contract needs before `mcp` moves: the Host's runtime handle, a Pack inserted as unavailable with a reason, and error causes. The library Plugins show another way for each. A Plugin that needs an async runtime owns one, because a library links its own copy of tokio and the Host's runtime is out of its reach. A Pack that cannot serve refuses in `new_pack`, which gives each run the reason. And a failure is a kind and a text, so what a cause would say goes into the message or is left out. Decide for each whether `mcp` can do the same.
 
-One caution on item 3. `mcp` sets the flag, but a reading of the Engine's dispatch code suggests that the Pack's own trusted mark does the work for a script's call, so the flag's rule may never be reached by anything `mcp` returns. Test that before you spend a field of the contract on it.
+One caution on item 2. `mcp` sets the flag, but a reading of the Engine's dispatch code suggests that the Pack's own trusted mark does the work for a script's call, so the flag's rule may never be reached by anything `mcp` returns. Test that before you spend a field of the contract on it.
 
 And here is what has no shipped user on the Rust path and so blocks nothing: the Lua prelude, `ready`, and the other three flags. They still need a decision each. Either the contract grows them when a Plugin needs them, or they come out of the Rust API so that nobody starts to depend on them.
 
@@ -593,7 +592,7 @@ And here is what has no shipped user on the Rust path and so blocks nothing: the
 
 Your own Plugin is the best test of all this. If its entry is a function named `install` that takes a `PackRegistry`, it is on the Rust path, like `plugin-mcp`. If it implements the SDK's `Plugin` trait, it is on the contract. The web Plugin is the worked example of a Pack that fetches from the network on the contract, so here is how it gets each thing such a Pack needs. Read `crates/plugin-web/src/lib.rs` in `runvil-plugin-web` beside this table.
 
-| What a network Pack needs | How `web` gets it on contract 0.7 |
+| What a network Pack needs | How `web` gets it on contract 0.8 |
 |---|---|
 | Settings | `web` runs its built-in fetch policy on every Host, because the contract hands a Plugin no configuration |
 | An async runtime | The Plugin brings its own. `web` builds a tokio runtime with two worker threads in `load`, keeps it in the Plugin instance, and drops it at unload, which joins its threads as the contract requires |
@@ -612,7 +611,7 @@ Read down the right-hand column and you can see what the contract makes easy and
 
 One row is easy to get wrong. The Host polls a call on a thread of its own, which has no context of the Plugin's runtime, and an HTTP client needs that context for its sockets, its timers, and its host lookups. So a call never sends its request itself. It spawns the request on the Plugin's runtime and awaits the task's handle, which needs no context.
 
-One practical note for a Plugin that is linked in through the contract. The Host and the Plugin must agree on one commit of `runvil-plugin-sys`, because that crate sets `links`. `runvil-harness` pins it at `42c109fd`, so a Plugin that names `runvil-plugin-sdk` pins the same commit.
+One practical note for a Plugin that is linked in through the contract. The Host and the Plugin must agree on one commit of `runvil-plugin-sys`, because that crate sets `links`. `runvil-harness` pins it at `f2d42cc4`, so a Plugin that names `runvil-plugin-sdk` pins the same commit.
 
 ### 11. Testing
 
@@ -676,10 +675,10 @@ default = ["dll"]
 dll = []
 
 [dependencies]
-runvil-plugin-sdk = { version = "0.7.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "42c109fdc8bffd15ee6b6d7afcc04383aa27373a" }
+runvil-plugin-sdk = { version = "0.8.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f2d42cc41b0f28f81ac73193f21c2eacfafc11d9" }
 
 [dev-dependencies]
-runvil-plugin-sdk = { version = "0.7.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "42c109fdc8bffd15ee6b6d7afcc04383aa27373a", features = ["test-support"] }
+runvil-plugin-sdk = { version = "0.8.0", git = "https://github.com/cppalliance/runvil-plugin-api", rev = "f2d42cc41b0f28f81ac73193f21c2eacfafc11d9", features = ["test-support"] }
 ```
 
 ```rust
@@ -695,7 +694,7 @@ The rules for the build are short, and each has a reason.
 - **Link the static C runtime on Windows**, because of the search rule in section 7.
 - **Install nothing process-wide**, such as a panic hook. The Plugin shares the Host's process.
 - **Stop your threads at unload.** A library closes right after its Plugin unloads, and a thread still running then crashes the process.
-- **Match the Host's contract version exactly.** A Plugin built for 0.7 loads only in a Host that speaks 0.7.
+- **Match the Host's contract version exactly.** A Plugin built for 0.8 loads only in a Host that speaks 0.8.
 
 Workshop ships its three library Plugins in a way you would not guess. Cargo gives the library of a git dependency a file name with a hash in it, which no installer could find. So Workshop has three crates of one line each, `workshop-plugin-std`, `workshop-plugin-bashkit`, and `workshop-plugin-web`. Each links the Plugin crate in with `dll` off and exports the entry point itself, under a file name the workspace fixes:
 
@@ -703,7 +702,7 @@ Workshop ships its three library Plugins in a way you would not guess. Cargo giv
 runvil_plugin_sdk::export_plugin!(std_plugin::Std);
 ```
 
-The root `Cargo.toml` of `runvil-workshop` pins everything by commit: the Harness, its Gateway client, and `plugin-mcp` at `af336702` of `runvil-harness`, the SDK at the contract's commit, `42c109fd`, `std` at `1da424b`, bashkit at `488e845`, and `web` at `2bde099`. The command `cargo workshop` builds Workshop and copies the three libraries into `plugins` beside it. A plain `cargo run` copies nothing there, so a tree that only it has built has no Plugin directory, and its agents have no file tools, no shell, and no web tools.
+The root `Cargo.toml` of `runvil-workshop` pins everything by commit: the Harness, its Gateway client, and `plugin-mcp` at `faf6d613` of `runvil-harness`, the SDK at the contract's commit, `f2d42cc4`, `std` at `c365376`, bashkit at `67cc930`, and `web` at `a24f340`. The command `cargo workshop` builds Workshop and copies the three libraries into `plugins` beside it. A plain `cargo run` copies nothing there, so a tree that only it has built has no Plugin directory, and its agents have no file tools, no shell, and no web tools.
 
 To ship a fourth library Plugin with Workshop, add a crate like those three, add its library's name to `LIBRARIES` in `crates/build-workshop/src/main/plugin.rs` and to `crates/workshop/desktop/installer.nsi`, and pin its repository in the root `Cargo.toml`. The `AGENTS.md` of the desktop crate names every other file that lists the libraries. Remember that a Pack named under `uses:` is required. Workshop's built-in chat prompt declares `uses: [user, std, bash, web]`, so a Workshop whose Plugin directory lacks one of the three libraries refuses the chat prompt.
 
@@ -780,7 +779,7 @@ The lesson plan of 2026-11-10 has you build `vibelight`, which writes an outline
 | Pack id | The second segment of a Pack's name, such as `web` |
 | Tool id | A Pack id, a slash, and a tool's name, such as `web/fetch`. Lua uses it |
 | Wire name | The name a model calls a tool by, such as `web_fetch` |
-| The contract | The C agreement between a Host and a Plugin, in `runvil-plugin-sys`. Version 0.7 |
+| The contract | The C agreement between a Host and a Plugin, in `runvil-plugin-sys`. Version 0.8 |
 | The SDK | `runvil-plugin-sdk`, the safe Rust layer over the contract |
 | Verb | The operation one call into a Plugin asks for. There are seven |
 | Step | One `RV_TOOL_CALL`. A tool call is a series of steps |
